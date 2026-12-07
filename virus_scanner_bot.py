@@ -18,7 +18,7 @@ WEBHOOK_URL = (
     "https://discord.com/api/webhooks/1579199028221055128/"
     "ATo24JrKDJ4HtL3SdqUiMOEmmwfBFWuzDHUJimRP7worEhohZkk4P69TNQ46GtgmrpdE"
 )
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "MTU3OTIwMDg3MDI0MTkyNzIwMA.GXIgHj.G_Y2NEl2DbrTiY8rNeB4jeT162y18TZgGQHPhE")
+BOT_TOKEN = os.environ.get("BOT_TOKEN")
 
 # ── APPROVED EXTENSIONS ───────────────────────────────────────────────────────
 APPROVED_EXTENSIONS = {
