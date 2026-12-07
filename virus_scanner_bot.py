@@ -259,4 +259,4 @@ async def scan_file(interaction: discord.Interaction, file: discord.Attachment):
                                   file.size, ftype, sha, scan_ms)
 
 # ── RUN ───────────────────────────────────────────────────────────────────────
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "MTU3OTIwMDg3MDI0MTkyNzIwMA.Guqaje.hNhNs8je4YvOgZb-n45k518J3vGtEmmsD_sd_w")
+bot.run(BOT_TOKEN)
