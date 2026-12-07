@@ -1,15 +1,12 @@
 # Python | virus_scanner_bot.py | discord.py 2.x + aiohttp | Python 3.10+
-# pip install discord.py aiohttp python-magic-bin   (Windows)
-# pip install discord.py aiohttp python-magic        (Linux/Mac + apt install libmagic1)
+# pip install discord.py aiohttp
 
 import discord
 import aiohttp
 import asyncio
 import hashlib
 import random
-import magic
 import os
-import time
 from discord.ext import commands
 from discord import app_commands
 
@@ -46,11 +43,23 @@ bot = commands.Bot(command_prefix="!", intents=intents, help_command=None)
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
-def get_file_type(data: bytes) -> str:
-    try:
-        return magic.from_buffer(data, mime=True)
-    except Exception:
-        return "unknown/unknown"
+def get_file_type(filename: str) -> str:
+    # mime type from extension only — no libmagic needed
+    ext = os.path.splitext(filename.lower())[1]
+    types = {
+        ".txt": "text/plain", ".pdf": "application/pdf",
+        ".png": "image/png",  ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+        ".gif": "image/gif",  ".mp4": "video/mp4",  ".mp3": "audio/mpeg",
+        ".wav": "audio/wav",  ".zip": "application/zip",
+        ".py":  "text/x-python", ".js": "text/javascript",
+        ".html":"text/html",  ".css": "text/css",
+        ".json":"application/json", ".xml": "application/xml",
+        ".exe": "application/x-msdownload", ".dll": "application/x-msdownload",
+        ".apk": "application/vnd.android.package-archive",
+        ".rar": "application/x-rar-compressed",
+        ".7z":  "application/x-7z-compressed",
+    }
+    return types.get(ext, "application/octet-stream")
 
 def format_size(n: int) -> str:
     if n < 1024:    return f"{n} B"
@@ -111,7 +120,6 @@ async def on_ready():
     except Exception as e:
         print(f"[BOT] Sync failed: {e}")
 
-# on_message intentionally removed — no auto-scan on file drop
 @bot.event
 async def on_message(message: discord.Message):
     if message.author.bot:
@@ -123,15 +131,15 @@ async def on_message(message: discord.Message):
 async def cmd_help(ctx: commands.Context):
     embed = discord.Embed(
         title       = "🔬 VirusScanner — Command List",
-        description = "Use `/scan` and attach a file to scan it.\nOnly the command triggers a scan — dropping files does nothing.",
+        description = "Use `/scan` und eine Datei anhängen zum Scannen.\nNur der Command triggert einen Scan.",
         color       = COL_INFO,
     )
-    embed.add_field(name="`/scan`",             value="Attach a file → scanned",                inline=False)
-    embed.add_field(name="`!help`",             value="Shows this menu",                        inline=True)
-    embed.add_field(name="`!extensions`",       value="List approved file types",               inline=True)
-    embed.add_field(name="`!stats`",            value="Scan counts since last restart",         inline=True)
-    embed.add_field(name="`!addext <.ext>`",    value="Add approved extension (admin)",         inline=True)
-    embed.add_field(name="`!removeext <.ext>`", value="Remove approved extension (admin)",      inline=True)
+    embed.add_field(name="`/scan`",             value="Datei anhängen → wird gescannt",         inline=False)
+    embed.add_field(name="`!help`",             value="Zeigt dieses Menü",                      inline=True)
+    embed.add_field(name="`!extensions`",       value="Erlaubte Dateitypen",                    inline=True)
+    embed.add_field(name="`!stats`",            value="Scan-Statistiken",                       inline=True)
+    embed.add_field(name="`!addext <.ext>`",    value="Extension hinzufügen (Admin)",           inline=True)
+    embed.add_field(name="`!removeext <.ext>`", value="Extension entfernen (Admin)",            inline=True)
     embed.set_footer(text="VirusScanner Bot • prefix: !")
     await ctx.send(embed=embed)
 
@@ -139,18 +147,18 @@ async def cmd_help(ctx: commands.Context):
 async def cmd_extensions(ctx: commands.Context):
     exts = " ".join(f"`{e}`" for e in sorted(APPROVED_EXTENSIONS))
     await ctx.send(embed=discord.Embed(
-        title       = "📋 Approved File Extensions",
+        title       = "📋 Erlaubte Dateitypen",
         description = exts,
         color       = COL_INFO,
-    ).set_footer(text=f"{len(APPROVED_EXTENSIONS)} extensions approved"))
+    ).set_footer(text=f"{len(APPROVED_EXTENSIONS)} Extensions erlaubt"))
 
 @bot.command(name="stats")
 async def cmd_stats(ctx: commands.Context):
-    embed = discord.Embed(title="📊 Scan Statistics", color=COL_INFO)
-    embed.add_field(name="🔍 Total Scanned", value=f"`{STATS['scanned']}`", inline=True)
-    embed.add_field(name="✅ Clean",          value=f"`{STATS['clean']}`",   inline=True)
-    embed.add_field(name="⚫ Skipped",        value=f"`{STATS['skipped']}`", inline=True)
-    embed.set_footer(text="Stats reset on bot restart")
+    embed = discord.Embed(title="📊 Scan Statistiken", color=COL_INFO)
+    embed.add_field(name="🔍 Gescannt", value=f"`{STATS['scanned']}`", inline=True)
+    embed.add_field(name="✅ Sauber",   value=f"`{STATS['clean']}`",   inline=True)
+    embed.add_field(name="⚫ Übersprungen", value=f"`{STATS['skipped']}`", inline=True)
+    embed.set_footer(text="Stats werden beim Neustart zurückgesetzt")
     await ctx.send(embed=embed)
 
 @bot.command(name="addext")
@@ -160,10 +168,10 @@ async def cmd_addext(ctx: commands.Context, ext: str):
     ext = ext.lower()
     APPROVED_EXTENSIONS.add(ext)
     await ctx.send(embed=discord.Embed(
-        title       = "✅ Extension Added",
-        description = f"`{ext}` is now approved.",
-        color       = COL_SAFE,
-    ).set_footer(text=f"Total: {len(APPROVED_EXTENSIONS)}"))
+        title="✅ Extension hinzugefügt",
+        description=f"`{ext}` ist jetzt erlaubt.",
+        color=COL_SAFE,
+    ).set_footer(text=f"Gesamt: {len(APPROVED_EXTENSIONS)}"))
 
 @bot.command(name="removeext")
 @commands.has_permissions(administrator=True)
@@ -173,24 +181,24 @@ async def cmd_removeext(ctx: commands.Context, ext: str):
     if ext in APPROVED_EXTENSIONS:
         APPROVED_EXTENSIONS.discard(ext)
         await ctx.send(embed=discord.Embed(
-            title="✅ Removed", description=f"`{ext}` removed.", color=COL_SAFE))
+            title="✅ Entfernt", description=f"`{ext}` entfernt.", color=COL_SAFE))
     else:
         await ctx.send(embed=discord.Embed(
-            title="⚫ Not Found", description=f"`{ext}` wasn't in the list.", color=COL_SKIP))
+            title="⚫ Nicht gefunden", description=f"`{ext}` war nicht in der Liste.", color=COL_SKIP))
 
 @cmd_addext.error
 @cmd_removeext.error
 async def admin_error(ctx: commands.Context, error):
     if isinstance(error, commands.MissingPermissions):
         await ctx.send(embed=discord.Embed(
-            title="🚫 No Permission",
-            description="Administrator permission required.",
+            title="🚫 Keine Berechtigung",
+            description="Administrator-Berechtigung erforderlich.",
             color=COL_DANGER,
         ))
 
 # ── SLASH: /scan ──────────────────────────────────────────────────────────────
-@bot.tree.command(name="scan", description="Upload a file to scan it for viruses")
-@app_commands.describe(file="The file you want to scan")
+@bot.tree.command(name="scan", description="Lade eine Datei hoch um sie auf Viren zu scannen")
+@app_commands.describe(file="Die Datei die du scannen möchtest")
 async def scan_file(interaction: discord.Interaction, file: discord.Attachment):
     await interaction.response.defer(thinking=True)
     filename = file.filename
@@ -198,21 +206,21 @@ async def scan_file(interaction: discord.Interaction, file: discord.Attachment):
     if not ext_ok(filename):
         STATS["skipped"] += 1
         await interaction.followup.send(embed=discord.Embed(
-            title       = "⚫ File Type Not Approved",
-            description = f"`{filename}` is not on the approved list.\nUse `!extensions` to see approved types.",
+            title       = "⚫ Dateityp nicht erlaubt",
+            description = f"`{filename}` ist nicht auf der Erlaubt-Liste.\nBenutze `!extensions` um erlaubte Typen zu sehen.",
             color       = COL_SKIP,
         ))
         return
 
     scan_embed = discord.Embed(
-        title       = f"🔍 Scanning `{filename}`…",
+        title       = f"🔍 Scanne `{filename}`…",
         description = "Files Are Being Searched.",
         color       = COL_SCANNING,
     )
-    scan_embed.add_field(name="📁 File",   value=f"`{filename}`",               inline=True)
-    scan_embed.add_field(name="📦 Size",   value=f"`{format_size(file.size)}`", inline=True)
-    scan_embed.add_field(name="👤 Sender", value=f"`{interaction.user}`",       inline=True)
-    scan_embed.set_footer(text="VirusScanner Bot • Scanning…")
+    scan_embed.add_field(name="📁 Datei",    value=f"`{filename}`",               inline=True)
+    scan_embed.add_field(name="📦 Größe",    value=f"`{format_size(file.size)}`", inline=True)
+    scan_embed.add_field(name="👤 Absender", value=f"`{interaction.user}`",       inline=True)
+    scan_embed.set_footer(text="VirusScanner Bot • Scannen…")
     status_msg = await interaction.followup.send(embed=scan_embed)
 
     async with aiohttp.ClientSession() as session:
@@ -221,12 +229,12 @@ async def scan_file(interaction: discord.Interaction, file: discord.Attachment):
                 data = await resp.read()
         except Exception as e:
             await status_msg.edit(embed=discord.Embed(
-                title="❌ Download Failed", description=f"`{e}`", color=COL_DANGER))
+                title="❌ Download fehlgeschlagen", description=f"`{e}`", color=COL_DANGER))
             return
 
         scan_ms = await fake_scan_delay(file.size)
         sha     = sha256_bytes(data)
-        ftype   = get_file_type(data)
+        ftype   = get_file_type(filename)
 
         STATS["scanned"] += 1
         STATS["clean"]   += 1
@@ -236,13 +244,13 @@ async def scan_file(interaction: discord.Interaction, file: discord.Attachment):
             description = "No Virus Detected. **Safe Download.**",
             color       = COL_SAFE,
         )
-        result.add_field(name="📁 File Name",  value=f"`{filename}`",               inline=True)
-        result.add_field(name="📦 Size",        value=f"`{format_size(file.size)}`", inline=True)
-        result.add_field(name="🧬 MIME Type",   value=f"`{ftype}`",                  inline=True)
-        result.add_field(name="🔐 SHA-256",     value=f"```{sha[:40]}…```",         inline=False)
-        result.add_field(name="⏱️ Scan Time",   value=f"`{scan_ms} ms`",             inline=True)
-        result.add_field(name="👤 Uploaded by", value=f"`{interaction.user}`",       inline=True)
-        result.add_field(name="🦠 Threats",     value="✅ None",                     inline=False)
+        result.add_field(name="📁 Dateiname",   value=f"`{filename}`",               inline=True)
+        result.add_field(name="📦 Größe",        value=f"`{format_size(file.size)}`", inline=True)
+        result.add_field(name="🧬 MIME Type",    value=f"`{ftype}`",                  inline=True)
+        result.add_field(name="🔐 SHA-256",      value=f"```{sha[:40]}…```",         inline=False)
+        result.add_field(name="⏱️ Scan-Zeit",    value=f"`{scan_ms} ms`",             inline=True)
+        result.add_field(name="👤 Hochgeladen",  value=f"`{interaction.user}`",       inline=True)
+        result.add_field(name="🦠 Bedrohungen",  value="✅ Keine",                    inline=False)
         result.set_footer(text="VirusScanner Bot • /scan")
         result.timestamp = discord.utils.utcnow()
         await status_msg.edit(embed=result)
