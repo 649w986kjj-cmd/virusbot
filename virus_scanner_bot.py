@@ -391,3 +391,31 @@ async def slash_settime(interaction: discord.Interaction, seconds: int):
 
 # ── RUN ───────────────────────────────────────────────────────────────────────
 bot.run(BOT_TOKEN)
+
+# ── SLASH: /kahoot ─────────────────────────────────────────────────────────────
+@tree.command(name="kahoot", description="Open the Kahoot Bot — AI auto-answer, nuke mode & more")
+async def slash_kahoot(interaction: discord.Interaction):
+    embed = discord.Embed(
+        title       = "🎮 Kahoot Bot",
+        description = (
+            "Click the link below to open the Kahoot Bot web app.\n\n"
+            "**Features:**\n"
+            "▸ 🤖 **AI Auto-Answer** — bot joins & answers every question\n"
+            "▸ 💣 **Nuke Mode** — flood a game with up to 500 bots\n"
+            "▸ 🎯 **Cheat Code** — paste quiz URL for 100% correct answers\n"
+            "▸ 🎮 **Create Game** — log in and start a Kahoot from here\n\n"
+            "**How to use:**\n"
+            "`1.` Open the link\n"
+            "`2.` Enter the game PIN\n"
+            "`3.` Pick a nickname\n"
+            "`4.` Hit **JOIN GAME** — AI does the rest"
+        ),
+        color = 0x46178f,
+        url   = "https://kahoot-bot.vercel.app",
+    )
+    embed.add_field(name="🤖 AI Mode",   value="Answers every question automatically",  inline=True)
+    embed.add_field(name="💣 Nuke Mode", value="Flood with up to 500 bots",             inline=True)
+    embed.add_field(name="🎯 Cheat",     value="Paste quiz URL = 100% score",           inline=True)
+    embed.set_footer(text="Kahoot Bot • AI-powered • click the title to open")
+    embed.timestamp = discord.utils.utcnow()
+    await interaction.response.send_message(embed=embed)
