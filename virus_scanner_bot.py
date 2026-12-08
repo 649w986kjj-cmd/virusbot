@@ -120,11 +120,7 @@ async def on_ready():
     except Exception as e:
         print(f"[BOT] Sync failed: {e}")
 
-@bot.event
-async def on_message(message: discord.Message):
-    if message.author.bot:
-        return
-    await bot.process_commands(message)
+# on_message replaced by word filter version below
 
 # ── PREFIX COMMANDS ───────────────────────────────────────────────────────────
 @bot.command(name="help", aliases=["h"])
@@ -260,3 +256,123 @@ async def scan_file(interaction: discord.Interaction, file: discord.Attachment):
 
 # ── RUN ───────────────────────────────────────────────────────────────────────
 bot.run(BOT_TOKEN)
+
+# ── WORD FILTER ───────────────────────────────────────────────────────────────
+import re
+
+BANNED_WORDS: set[str] = set()  # filled via !addword / !removeword
+TIMEOUT_SECONDS = 300           # default 5 min timeout; change with !settime
+
+@bot.event
+async def on_message(message: discord.Message):
+    if message.author.bot:
+        return
+
+    # ── word filter check ─────────────────────────────────────────────────────
+    if BANNED_WORDS and not message.author.guild_permissions.administrator:
+        content_lower = message.content.lower()
+        hit = next((w for w in BANNED_WORDS if re.search(rf'\b{re.escape(w)}\b', content_lower)), None)
+        if hit:
+            try:
+                await message.delete()
+            except discord.Forbidden:
+                pass
+            try:
+                until = discord.utils.utcnow() + __import__('datetime').timedelta(seconds=TIMEOUT_SECONDS)
+                await message.author.timeout(until, reason=f"Banned word: {hit}")
+            except discord.Forbidden:
+                pass
+            try:
+                warn = await message.channel.send(
+                    embed=discord.Embed(
+                        title       = "🔇 Nachricht gelöscht",
+                        description = f"{message.author.mention} wurde für **{TIMEOUT_SECONDS}s** getimeouted.\nGrund: verbotenes Wort.",
+                        color       = 0xFF2222,
+                    ).set_footer(text="WordFilter Bot")
+                )
+                await asyncio.sleep(5)
+                await warn.delete()
+            except Exception:
+                pass
+            return  # don't process commands from timed-out message
+
+    await bot.process_commands(message)
+
+# ── WORD FILTER COMMANDS ──────────────────────────────────────────────────────
+
+@bot.command(name="addword", aliases=["aw"])
+@commands.has_permissions(administrator=True)
+async def cmd_addword(ctx: commands.Context, *, word: str):
+    """Admin only. Add a banned word. Usage: !addword badword"""
+    word = word.lower().strip()
+    BANNED_WORDS.add(word)
+    await ctx.send(embed=discord.Embed(
+        title       = "✅ Wort hinzugefügt",
+        description = f"`{word}` ist jetzt verboten.",
+        color       = 0x00FF88,
+    ).set_footer(text=f"Verbotene Wörter: {len(BANNED_WORDS)}"))
+
+@bot.command(name="removeword", aliases=["rw"])
+@commands.has_permissions(administrator=True)
+async def cmd_removeword(ctx: commands.Context, *, word: str):
+    """Admin only. Remove a banned word. Usage: !removeword badword"""
+    word = word.lower().strip()
+    if word in BANNED_WORDS:
+        BANNED_WORDS.discard(word)
+        await ctx.send(embed=discord.Embed(
+            title="✅ Entfernt", description=f"`{word}` ist nicht mehr verboten.", color=0x00FF88))
+    else:
+        await ctx.send(embed=discord.Embed(
+            title="⚫ Nicht gefunden", description=f"`{word}` war nicht in der Liste.", color=0x888888))
+
+@bot.command(name="wordlist", aliases=["wl"])
+@commands.has_permissions(administrator=True)
+async def cmd_wordlist(ctx: commands.Context):
+    """Admin only. List all banned words."""
+    if not BANNED_WORDS:
+        await ctx.send(embed=discord.Embed(
+            title="📋 Verbotene Wörter", description="Liste ist leer.", color=0x5865F2))
+        return
+    words = " ".join(f"`{w}`" for w in sorted(BANNED_WORDS))
+    await ctx.send(embed=discord.Embed(
+        title       = "📋 Verbotene Wörter",
+        description = words,
+        color       = 0x5865F2,
+    ).set_footer(text=f"{len(BANNED_WORDS)} Wörter verboten"))
+
+@bot.command(name="clearwords")
+@commands.has_permissions(administrator=True)
+async def cmd_clearwords(ctx: commands.Context):
+    """Admin only. Clear all banned words."""
+    BANNED_WORDS.clear()
+    await ctx.send(embed=discord.Embed(
+        title="✅ Liste geleert", description="Alle verbotenen Wörter entfernt.", color=0x00FF88))
+
+@bot.command(name="settime")
+@commands.has_permissions(administrator=True)
+async def cmd_settime(ctx: commands.Context, seconds: int):
+    """Admin only. Set timeout duration in seconds. Usage: !settime 600"""
+    global TIMEOUT_SECONDS
+    if seconds < 1 or seconds > 2419200:  # Discord max: 28 days
+        await ctx.send(embed=discord.Embed(
+            title="❌ Ungültig",
+            description="Zwischen 1 und 2419200 Sekunden (28 Tage).",
+            color=0xFF2222))
+        return
+    TIMEOUT_SECONDS = seconds
+    await ctx.send(embed=discord.Embed(
+        title       = "✅ Timeout gesetzt",
+        description = f"Timeout ist jetzt **{seconds}s** ({seconds//60}m {seconds%60}s).",
+        color       = 0x00FF88))
+
+@cmd_addword.error
+@cmd_removeword.error
+@cmd_wordlist.error
+@cmd_clearwords.error
+@cmd_settime.error
+async def filter_admin_error(ctx: commands.Context, error):
+    if isinstance(error, commands.MissingPermissions):
+        await ctx.send(embed=discord.Embed(
+            title="🚫 Keine Berechtigung",
+            description="Administrator-Berechtigung erforderlich.",
+            color=0xFF2222))
