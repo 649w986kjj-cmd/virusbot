@@ -124,12 +124,11 @@ async def send_webhook_report(
 async def on_ready():
     print(f"[BOT] Logged in as {bot.user} ({bot.user.id})")
     try:
-        bot.tree.clear_commands(guild=None)
-        await bot.tree.sync()
         synced = await bot.tree.sync()
         print(f"[BOT] Synced {len(synced)} slash command(s)")
     except Exception as e:
         print(f"[BOT] Sync failed: {e}")
+
 @bot.event
 async def on_message(message: discord.Message):
     if message.author.bot:
