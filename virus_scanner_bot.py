@@ -7,6 +7,8 @@ import asyncio
 import hashlib
 import random
 import os
+import re
+import datetime
 from discord.ext import commands
 from discord import app_commands
 
@@ -24,6 +26,10 @@ APPROVED_EXTENSIONS = {
     ".json", ".xml", ".exe", ".dll", ".apk", ".rar",  ".7z",
 }
 
+# ── WORD FILTER ───────────────────────────────────────────────────────────────
+BANNED_WORDS: set[str] = set()
+TIMEOUT_SECONDS: int   = 300
+
 # ── STATS ─────────────────────────────────────────────────────────────────────
 STATS = {"scanned": 0, "clean": 0, "skipped": 0}
 
@@ -38,13 +44,13 @@ COL_INFO     = 0x5865F2
 intents = discord.Intents.default()
 intents.message_content = True
 bot = commands.Bot(command_prefix="!", intents=intents, help_command=None)
+tree = bot.tree
 
 # ── HELPERS ───────────────────────────────────────────────────────────────────
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 def get_file_type(filename: str) -> str:
-    # mime type from extension only — no libmagic needed
     ext = os.path.splitext(filename.lower())[1]
     types = {
         ".txt": "text/plain", ".pdf": "application/pdf",
@@ -76,6 +82,9 @@ async def fake_scan_delay(size_bytes: int) -> int:
     await asyncio.sleep(delay)
     return int(delay * 1000)
 
+def is_admin(interaction: discord.Interaction) -> bool:
+    return interaction.user.guild_permissions.administrator
+
 # ── WEBHOOK ───────────────────────────────────────────────────────────────────
 async def send_webhook_report(
     session:   aiohttp.ClientSession,
@@ -102,7 +111,7 @@ async def send_webhook_report(
                 {"name": "⏱️ Scan Time",   "value": f"`{scan_ms} ms`",             "inline": True},
                 {"name": "👤 Uploaded by", "value": f"`{username}`",               "inline": True},
             ],
-            "footer":    {"text": "VirusScanner Bot • Signatures v1.0"},
+            "footer":    {"text": "VirusScanner Bot • v2.0"},
             "timestamp": discord.utils.utcnow().isoformat(),
         }]
     }
@@ -120,82 +129,72 @@ async def on_ready():
     except Exception as e:
         print(f"[BOT] Sync failed: {e}")
 
-# on_message replaced by word filter version below
+@bot.event
+async def on_message(message: discord.Message):
+    if message.author.bot:
+        return
 
-# ── PREFIX COMMANDS ───────────────────────────────────────────────────────────
-@bot.command(name="help", aliases=["h"])
-async def cmd_help(ctx: commands.Context):
+    # word filter — skip admins
+    if BANNED_WORDS:
+        member = message.author
+        is_admin_member = (
+            isinstance(member, discord.Member) and
+            member.guild_permissions.administrator
+        )
+        if not is_admin_member:
+            content_lower = message.content.lower()
+            hit = next(
+                (w for w in BANNED_WORDS
+                 if re.search(rf'\b{re.escape(w)}\b', content_lower)),
+                None
+            )
+            if hit:
+                try:    await message.delete()
+                except: pass
+                try:
+                    until = discord.utils.utcnow() + datetime.timedelta(seconds=TIMEOUT_SECONDS)
+                    await member.timeout(until, reason=f"Banned word: {hit}")
+                except: pass
+                try:
+                    warn = await message.channel.send(embed=discord.Embed(
+                        title       = "🔇 Nachricht gelöscht",
+                        description = f"{member.mention} wurde für **{TIMEOUT_SECONDS}s** getimeouted.\nGrund: verbotenes Wort.",
+                        color       = COL_DANGER,
+                    ).set_footer(text="WordFilter"))
+                    await asyncio.sleep(5)
+                    await warn.delete()
+                except: pass
+                return
+
+    await bot.process_commands(message)
+
+# ── SLASH: /help ──────────────────────────────────────────────────────────────
+@tree.command(name="help", description="Zeigt alle Bot-Commands")
+async def slash_help(interaction: discord.Interaction):
     embed = discord.Embed(
-        title       = "🔬 VirusScanner — Command List",
-        description = "Use `/scan` und eine Datei anhängen zum Scannen.\nNur der Command triggert einen Scan.",
+        title       = "🔬 Bot — Command Liste",
+        description = "Alle Commands als `/` Befehle.",
         color       = COL_INFO,
     )
-    embed.add_field(name="`/scan`",             value="Datei anhängen → wird gescannt",         inline=False)
-    embed.add_field(name="`!help`",             value="Zeigt dieses Menü",                      inline=True)
-    embed.add_field(name="`!extensions`",       value="Erlaubte Dateitypen",                    inline=True)
-    embed.add_field(name="`!stats`",            value="Scan-Statistiken",                       inline=True)
-    embed.add_field(name="`!addext <.ext>`",    value="Extension hinzufügen (Admin)",           inline=True)
-    embed.add_field(name="`!removeext <.ext>`", value="Extension entfernen (Admin)",            inline=True)
-    embed.set_footer(text="VirusScanner Bot • prefix: !")
-    await ctx.send(embed=embed)
-
-@bot.command(name="extensions", aliases=["exts"])
-async def cmd_extensions(ctx: commands.Context):
-    exts = " ".join(f"`{e}`" for e in sorted(APPROVED_EXTENSIONS))
-    await ctx.send(embed=discord.Embed(
-        title       = "📋 Erlaubte Dateitypen",
-        description = exts,
-        color       = COL_INFO,
-    ).set_footer(text=f"{len(APPROVED_EXTENSIONS)} Extensions erlaubt"))
-
-@bot.command(name="stats")
-async def cmd_stats(ctx: commands.Context):
-    embed = discord.Embed(title="📊 Scan Statistiken", color=COL_INFO)
-    embed.add_field(name="🔍 Gescannt", value=f"`{STATS['scanned']}`", inline=True)
-    embed.add_field(name="✅ Sauber",   value=f"`{STATS['clean']}`",   inline=True)
-    embed.add_field(name="⚫ Übersprungen", value=f"`{STATS['skipped']}`", inline=True)
-    embed.set_footer(text="Stats werden beim Neustart zurückgesetzt")
-    await ctx.send(embed=embed)
-
-@bot.command(name="addext")
-@commands.has_permissions(administrator=True)
-async def cmd_addext(ctx: commands.Context, ext: str):
-    if not ext.startswith("."): ext = "." + ext
-    ext = ext.lower()
-    APPROVED_EXTENSIONS.add(ext)
-    await ctx.send(embed=discord.Embed(
-        title="✅ Extension hinzugefügt",
-        description=f"`{ext}` ist jetzt erlaubt.",
-        color=COL_SAFE,
-    ).set_footer(text=f"Gesamt: {len(APPROVED_EXTENSIONS)}"))
-
-@bot.command(name="removeext")
-@commands.has_permissions(administrator=True)
-async def cmd_removeext(ctx: commands.Context, ext: str):
-    if not ext.startswith("."): ext = "." + ext
-    ext = ext.lower()
-    if ext in APPROVED_EXTENSIONS:
-        APPROVED_EXTENSIONS.discard(ext)
-        await ctx.send(embed=discord.Embed(
-            title="✅ Entfernt", description=f"`{ext}` entfernt.", color=COL_SAFE))
-    else:
-        await ctx.send(embed=discord.Embed(
-            title="⚫ Nicht gefunden", description=f"`{ext}` war nicht in der Liste.", color=COL_SKIP))
-
-@cmd_addext.error
-@cmd_removeext.error
-async def admin_error(ctx: commands.Context, error):
-    if isinstance(error, commands.MissingPermissions):
-        await ctx.send(embed=discord.Embed(
-            title="🚫 Keine Berechtigung",
-            description="Administrator-Berechtigung erforderlich.",
-            color=COL_DANGER,
-        ))
+    embed.add_field(name="🦠 Scanner",         value="\u200b",                              inline=False)
+    embed.add_field(name="`/scan`",             value="Datei scannen",                      inline=True)
+    embed.add_field(name="`/extensions`",       value="Erlaubte Dateitypen",                inline=True)
+    embed.add_field(name="`/stats`",            value="Scan-Statistiken",                   inline=True)
+    embed.add_field(name="`/addext`",           value="Extension hinzufügen (Admin)",       inline=True)
+    embed.add_field(name="`/removeext`",        value="Extension entfernen (Admin)",        inline=True)
+    embed.add_field(name="🔇 Word Filter",      value="\u200b",                              inline=False)
+    embed.add_field(name="`/addword`",          value="Wort sperren (Admin)",               inline=True)
+    embed.add_field(name="`/removeword`",       value="Wort entsperren (Admin)",            inline=True)
+    embed.add_field(name="`/wordlist`",         value="Alle gesperrten Wörter",             inline=True)
+    embed.add_field(name="`/clearwords`",       value="Alle Wörter löschen (Admin)",        inline=True)
+    embed.add_field(name="`/settime`",          value="Timeout-Dauer setzen (Admin)",       inline=True)
+    embed.set_footer(text="VirusScanner + WordFilter Bot • v2.0")
+    await interaction.response.send_message(embed=embed)
 
 # ── SLASH: /scan ──────────────────────────────────────────────────────────────
-@bot.tree.command(name="scan", description="Lade eine Datei hoch um sie auf Viren zu scannen")
+@tree.command(name="scan", description="Lade eine Datei hoch um sie auf Viren zu scannen")
 @app_commands.describe(file="Die Datei die du scannen möchtest")
-async def scan_file(interaction: discord.Interaction, file: discord.Attachment):
+async def slash_scan(interaction: discord.Interaction, file: discord.Attachment):
     await interaction.response.defer(thinking=True)
     filename = file.filename
 
@@ -203,7 +202,7 @@ async def scan_file(interaction: discord.Interaction, file: discord.Attachment):
         STATS["skipped"] += 1
         await interaction.followup.send(embed=discord.Embed(
             title       = "⚫ Dateityp nicht erlaubt",
-            description = f"`{filename}` ist nicht auf der Erlaubt-Liste.\nBenutze `!extensions` um erlaubte Typen zu sehen.",
+            description = f"`{filename}` ist nicht erlaubt.\nBenutze `/extensions` um erlaubte Typen zu sehen.",
             color       = COL_SKIP,
         ))
         return
@@ -240,13 +239,13 @@ async def scan_file(interaction: discord.Interaction, file: discord.Attachment):
             description = "No Virus Detected. **Safe Download.**",
             color       = COL_SAFE,
         )
-        result.add_field(name="📁 Dateiname",   value=f"`{filename}`",               inline=True)
-        result.add_field(name="📦 Größe",        value=f"`{format_size(file.size)}`", inline=True)
-        result.add_field(name="🧬 MIME Type",    value=f"`{ftype}`",                  inline=True)
-        result.add_field(name="🔐 SHA-256",      value=f"```{sha[:40]}…```",         inline=False)
-        result.add_field(name="⏱️ Scan-Zeit",    value=f"`{scan_ms} ms`",             inline=True)
-        result.add_field(name="👤 Hochgeladen",  value=f"`{interaction.user}`",       inline=True)
-        result.add_field(name="🦠 Bedrohungen",  value="✅ Keine",                    inline=False)
+        result.add_field(name="📁 Dateiname",  value=f"`{filename}`",               inline=True)
+        result.add_field(name="📦 Größe",       value=f"`{format_size(file.size)}`", inline=True)
+        result.add_field(name="🧬 MIME Type",   value=f"`{ftype}`",                  inline=True)
+        result.add_field(name="🔐 SHA-256",     value=f"```{sha[:40]}…```",         inline=False)
+        result.add_field(name="⏱️ Scan-Zeit",   value=f"`{scan_ms} ms`",             inline=True)
+        result.add_field(name="👤 Hochgeladen", value=f"`{interaction.user}`",       inline=True)
+        result.add_field(name="🦠 Bedrohungen", value="✅ Keine",                    inline=False)
         result.set_footer(text="VirusScanner Bot • /scan")
         result.timestamp = discord.utils.utcnow()
         await status_msg.edit(embed=result)
@@ -254,125 +253,141 @@ async def scan_file(interaction: discord.Interaction, file: discord.Attachment):
         await send_webhook_report(session, str(interaction.user), filename,
                                   file.size, ftype, sha, scan_ms)
 
-# ── RUN ───────────────────────────────────────────────────────────────────────
-bot.run(BOT_TOKEN)
+# ── SLASH: /extensions ───────────────────────────────────────────────────────
+@tree.command(name="extensions", description="Zeigt alle erlaubten Dateitypen")
+async def slash_extensions(interaction: discord.Interaction):
+    exts = " ".join(f"`{e}`" for e in sorted(APPROVED_EXTENSIONS))
+    await interaction.response.send_message(embed=discord.Embed(
+        title       = "📋 Erlaubte Dateitypen",
+        description = exts,
+        color       = COL_INFO,
+    ).set_footer(text=f"{len(APPROVED_EXTENSIONS)} Extensions erlaubt"))
 
-# ── WORD FILTER ───────────────────────────────────────────────────────────────
-import re
+# ── SLASH: /stats ─────────────────────────────────────────────────────────────
+@tree.command(name="stats", description="Zeigt Scan-Statistiken")
+async def slash_stats(interaction: discord.Interaction):
+    embed = discord.Embed(title="📊 Scan Statistiken", color=COL_INFO)
+    embed.add_field(name="🔍 Gescannt",      value=f"`{STATS['scanned']}`", inline=True)
+    embed.add_field(name="✅ Sauber",        value=f"`{STATS['clean']}`",   inline=True)
+    embed.add_field(name="⚫ Übersprungen",  value=f"`{STATS['skipped']}`", inline=True)
+    embed.set_footer(text="Stats werden beim Neustart zurückgesetzt")
+    await interaction.response.send_message(embed=embed)
 
-BANNED_WORDS: set[str] = set()  # filled via !addword / !removeword
-TIMEOUT_SECONDS = 300           # default 5 min timeout; change with !settime
-
-@bot.event
-async def on_message(message: discord.Message):
-    if message.author.bot:
+# ── SLASH: /addext ────────────────────────────────────────────────────────────
+@tree.command(name="addext", description="Fügt eine erlaubte Datei-Extension hinzu (Admin)")
+@app_commands.describe(ext="Extension z.B. .xyz")
+async def slash_addext(interaction: discord.Interaction, ext: str):
+    if not is_admin(interaction):
+        await interaction.response.send_message(embed=discord.Embed(
+            title="🚫 Keine Berechtigung", description="Nur für Admins.", color=COL_DANGER), ephemeral=True)
         return
+    if not ext.startswith("."): ext = "." + ext
+    ext = ext.lower()
+    APPROVED_EXTENSIONS.add(ext)
+    await interaction.response.send_message(embed=discord.Embed(
+        title="✅ Extension hinzugefügt", description=f"`{ext}` ist jetzt erlaubt.", color=COL_SAFE
+    ).set_footer(text=f"Gesamt: {len(APPROVED_EXTENSIONS)}"))
 
-    # ── word filter check ─────────────────────────────────────────────────────
-    if BANNED_WORDS and not message.author.guild_permissions.administrator:
-        content_lower = message.content.lower()
-        hit = next((w for w in BANNED_WORDS if re.search(rf'\b{re.escape(w)}\b', content_lower)), None)
-        if hit:
-            try:
-                await message.delete()
-            except discord.Forbidden:
-                pass
-            try:
-                until = discord.utils.utcnow() + __import__('datetime').timedelta(seconds=TIMEOUT_SECONDS)
-                await message.author.timeout(until, reason=f"Banned word: {hit}")
-            except discord.Forbidden:
-                pass
-            try:
-                warn = await message.channel.send(
-                    embed=discord.Embed(
-                        title       = "🔇 Nachricht gelöscht",
-                        description = f"{message.author.mention} wurde für **{TIMEOUT_SECONDS}s** getimeouted.\nGrund: verbotenes Wort.",
-                        color       = 0xFF2222,
-                    ).set_footer(text="WordFilter Bot")
-                )
-                await asyncio.sleep(5)
-                await warn.delete()
-            except Exception:
-                pass
-            return  # don't process commands from timed-out message
+# ── SLASH: /removeext ─────────────────────────────────────────────────────────
+@tree.command(name="removeext", description="Entfernt eine erlaubte Datei-Extension (Admin)")
+@app_commands.describe(ext="Extension z.B. .xyz")
+async def slash_removeext(interaction: discord.Interaction, ext: str):
+    if not is_admin(interaction):
+        await interaction.response.send_message(embed=discord.Embed(
+            title="🚫 Keine Berechtigung", description="Nur für Admins.", color=COL_DANGER), ephemeral=True)
+        return
+    if not ext.startswith("."): ext = "." + ext
+    ext = ext.lower()
+    if ext in APPROVED_EXTENSIONS:
+        APPROVED_EXTENSIONS.discard(ext)
+        await interaction.response.send_message(embed=discord.Embed(
+            title="✅ Entfernt", description=f"`{ext}` entfernt.", color=COL_SAFE))
+    else:
+        await interaction.response.send_message(embed=discord.Embed(
+            title="⚫ Nicht gefunden", description=f"`{ext}` war nicht in der Liste.", color=COL_SKIP))
 
-    await bot.process_commands(message)
-
-# ── WORD FILTER COMMANDS ──────────────────────────────────────────────────────
-
-@bot.command(name="addword", aliases=["aw"])
-@commands.has_permissions(administrator=True)
-async def cmd_addword(ctx: commands.Context, *, word: str):
-    """Admin only. Add a banned word. Usage: !addword badword"""
+# ── SLASH: /addword ───────────────────────────────────────────────────────────
+@tree.command(name="addword", description="Sperrt ein Wort im Chat (Admin)")
+@app_commands.describe(word="Das Wort das gesperrt werden soll")
+async def slash_addword(interaction: discord.Interaction, word: str):
+    if not is_admin(interaction):
+        await interaction.response.send_message(embed=discord.Embed(
+            title="🚫 Keine Berechtigung", description="Nur für Admins.", color=COL_DANGER), ephemeral=True)
+        return
     word = word.lower().strip()
     BANNED_WORDS.add(word)
-    await ctx.send(embed=discord.Embed(
-        title       = "✅ Wort hinzugefügt",
-        description = f"`{word}` ist jetzt verboten.",
-        color       = 0x00FF88,
-    ).set_footer(text=f"Verbotene Wörter: {len(BANNED_WORDS)}"))
+    await interaction.response.send_message(embed=discord.Embed(
+        title       = "✅ Wort gesperrt",
+        description = f"`{word}` ist jetzt verboten — Nachrichten werden gelöscht + User getimeouted.",
+        color       = COL_SAFE,
+    ).set_footer(text=f"Gesperrte Wörter: {len(BANNED_WORDS)}"))
 
-@bot.command(name="removeword", aliases=["rw"])
-@commands.has_permissions(administrator=True)
-async def cmd_removeword(ctx: commands.Context, *, word: str):
-    """Admin only. Remove a banned word. Usage: !removeword badword"""
+# ── SLASH: /removeword ────────────────────────────────────────────────────────
+@tree.command(name="removeword", description="Entsperrt ein Wort (Admin)")
+@app_commands.describe(word="Das Wort das entsperrt werden soll")
+async def slash_removeword(interaction: discord.Interaction, word: str):
+    if not is_admin(interaction):
+        await interaction.response.send_message(embed=discord.Embed(
+            title="🚫 Keine Berechtigung", description="Nur für Admins.", color=COL_DANGER), ephemeral=True)
+        return
     word = word.lower().strip()
     if word in BANNED_WORDS:
         BANNED_WORDS.discard(word)
-        await ctx.send(embed=discord.Embed(
-            title="✅ Entfernt", description=f"`{word}` ist nicht mehr verboten.", color=0x00FF88))
+        await interaction.response.send_message(embed=discord.Embed(
+            title="✅ Entsperrt", description=f"`{word}` ist nicht mehr verboten.", color=COL_SAFE))
     else:
-        await ctx.send(embed=discord.Embed(
-            title="⚫ Nicht gefunden", description=f"`{word}` war nicht in der Liste.", color=0x888888))
+        await interaction.response.send_message(embed=discord.Embed(
+            title="⚫ Nicht gefunden", description=f"`{word}` war nicht gesperrt.", color=COL_SKIP))
 
-@bot.command(name="wordlist", aliases=["wl"])
-@commands.has_permissions(administrator=True)
-async def cmd_wordlist(ctx: commands.Context):
-    """Admin only. List all banned words."""
+# ── SLASH: /wordlist ──────────────────────────────────────────────────────────
+@tree.command(name="wordlist", description="Zeigt alle gesperrten Wörter (Admin)")
+async def slash_wordlist(interaction: discord.Interaction):
+    if not is_admin(interaction):
+        await interaction.response.send_message(embed=discord.Embed(
+            title="🚫 Keine Berechtigung", description="Nur für Admins.", color=COL_DANGER), ephemeral=True)
+        return
     if not BANNED_WORDS:
-        await ctx.send(embed=discord.Embed(
-            title="📋 Verbotene Wörter", description="Liste ist leer.", color=0x5865F2))
+        await interaction.response.send_message(embed=discord.Embed(
+            title="📋 Gesperrte Wörter", description="Liste ist leer.", color=COL_INFO))
         return
     words = " ".join(f"`{w}`" for w in sorted(BANNED_WORDS))
-    await ctx.send(embed=discord.Embed(
-        title       = "📋 Verbotene Wörter",
+    await interaction.response.send_message(embed=discord.Embed(
+        title       = "📋 Gesperrte Wörter",
         description = words,
-        color       = 0x5865F2,
-    ).set_footer(text=f"{len(BANNED_WORDS)} Wörter verboten"))
+        color       = COL_INFO,
+    ).set_footer(text=f"{len(BANNED_WORDS)} Wörter gesperrt"), ephemeral=True)
 
-@bot.command(name="clearwords")
-@commands.has_permissions(administrator=True)
-async def cmd_clearwords(ctx: commands.Context):
-    """Admin only. Clear all banned words."""
+# ── SLASH: /clearwords ────────────────────────────────────────────────────────
+@tree.command(name="clearwords", description="Löscht alle gesperrten Wörter (Admin)")
+async def slash_clearwords(interaction: discord.Interaction):
+    if not is_admin(interaction):
+        await interaction.response.send_message(embed=discord.Embed(
+            title="🚫 Keine Berechtigung", description="Nur für Admins.", color=COL_DANGER), ephemeral=True)
+        return
     BANNED_WORDS.clear()
-    await ctx.send(embed=discord.Embed(
-        title="✅ Liste geleert", description="Alle verbotenen Wörter entfernt.", color=0x00FF88))
+    await interaction.response.send_message(embed=discord.Embed(
+        title="✅ Liste geleert", description="Alle gesperrten Wörter entfernt.", color=COL_SAFE))
 
-@bot.command(name="settime")
-@commands.has_permissions(administrator=True)
-async def cmd_settime(ctx: commands.Context, seconds: int):
-    """Admin only. Set timeout duration in seconds. Usage: !settime 600"""
+# ── SLASH: /settime ───────────────────────────────────────────────────────────
+@tree.command(name="settime", description="Setzt die Timeout-Dauer in Sekunden (Admin)")
+@app_commands.describe(seconds="Dauer in Sekunden z.B. 300 = 5 Minuten")
+async def slash_settime(interaction: discord.Interaction, seconds: int):
+    if not is_admin(interaction):
+        await interaction.response.send_message(embed=discord.Embed(
+            title="🚫 Keine Berechtigung", description="Nur für Admins.", color=COL_DANGER), ephemeral=True)
+        return
     global TIMEOUT_SECONDS
-    if seconds < 1 or seconds > 2419200:  # Discord max: 28 days
-        await ctx.send(embed=discord.Embed(
+    if seconds < 1 or seconds > 2419200:
+        await interaction.response.send_message(embed=discord.Embed(
             title="❌ Ungültig",
             description="Zwischen 1 und 2419200 Sekunden (28 Tage).",
-            color=0xFF2222))
+            color=COL_DANGER))
         return
     TIMEOUT_SECONDS = seconds
-    await ctx.send(embed=discord.Embed(
+    await interaction.response.send_message(embed=discord.Embed(
         title       = "✅ Timeout gesetzt",
         description = f"Timeout ist jetzt **{seconds}s** ({seconds//60}m {seconds%60}s).",
-        color       = 0x00FF88))
+        color       = COL_SAFE))
 
-@cmd_addword.error
-@cmd_removeword.error
-@cmd_wordlist.error
-@cmd_clearwords.error
-@cmd_settime.error
-async def filter_admin_error(ctx: commands.Context, error):
-    if isinstance(error, commands.MissingPermissions):
-        await ctx.send(embed=discord.Embed(
-            title="🚫 Keine Berechtigung",
-            description="Administrator-Berechtigung erforderlich.",
-            color=0xFF2222))
+# ── RUN ───────────────────────────────────────────────────────────────────────
+bot.run(BOT_TOKEN)
